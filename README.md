@@ -2,10 +2,10 @@
 
 A GitHub-native release tool, Rust-first.
 
-> **Note**: `0.0.1` is an early bootstrap release under active
-> development. The initial release provides working changelog
-> extraction and updating commands while the full `prepare`,
-> `propose`, and `publish` release workflow is being built.
+> **Note**: `0.0.1` is an early bootstrap release under active development. The
+> initial release provides working changelog extraction and updating commands
+> while the full `prepare`, `propose`, and `publish` release workflow is being
+> built.
 
 ## Overview
 
@@ -32,8 +32,8 @@ sendoff changelog update 0.1.0 --date 2026-11-22 --body "- Initial release."
 
 ## Planned GitHub Action Usage
 
-Once the `prepare`, `propose`, and `publish` phases are wired up,
-repositories will invoke Sendoff as a single step:
+Once the `prepare`, `propose`, and `publish` phases are wired up, repositories
+will invoke Sendoff as a single step:
 
 ```yaml
 - uses: mgeisler/sendoff@v1
