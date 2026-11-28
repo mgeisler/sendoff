@@ -1,0 +1,28 @@
+name: Action Smoke Test
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    name: Smoke test action.yml
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run with default inputs
+        uses: ./
+
+      - name: Run with explicit inputs
+        uses: ./
+        with:
+          phase: prepare
+          changelog-file: README.md
+          changelog-heading-level: "###"
