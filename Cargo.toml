@@ -1,15 +1,15 @@
 [package]
 name = "sendoff"
 version = "0.0.1"
-edition = "2024"
-rust-version = "1.85"
 authors = ["Martin Geisler <martin@geisler.net>"]
-description = "GitHub-native release tool"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/mgeisler/sendoff"
-readme = "README.md"
-keywords = ["release", "changelog", "github-actions", "semver", "ci"]
 categories = ["command-line-utilities", "development-tools"]
+edition = "2024"
+keywords = ["release", "changelog", "github-actions", "semver", "ci"]
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/mgeisler/sendoff"
+rust-version = "1.85"
+description = "GitHub-native release tool"
 
 [dependencies]
 anyhow = "1.0.104"
