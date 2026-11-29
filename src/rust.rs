@@ -1,7 +1,10 @@
 //! Rust and Cargo project discovery and release operations.
 
 pub mod manifest;
+pub mod publish;
 pub mod readme;
+pub mod registry;
+pub mod semver_checks;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
@@ -58,6 +61,32 @@ pub enum RustError {
         /// Underlying manifest error.
         #[source]
         source: crate::rust::manifest::ManifestError,
+    },
+    /// Package registry returned an unexpected HTTP status.
+    #[error("GET {url} returned HTTP {status}")]
+    RegistryStatus {
+        /// Request URL.
+        url: String,
+        /// HTTP status code returned by the registry.
+        status: u16,
+    },
+    /// HTTP request to the package registry failed.
+    #[error("HTTP request to {url} failed: {source}")]
+    RegistryHttp {
+        /// Request URL.
+        url: String,
+        /// Underlying HTTP client error.
+        #[source]
+        source: Box<ureq::Error>,
+    },
+    /// Parsing a sparse index entry failed.
+    #[error("invalid sparse index JSON from {url}: {source}")]
+    SparseIndexJson {
+        /// Request URL.
+        url: String,
+        /// Underlying JSON parse error.
+        #[source]
+        source: serde_json::Error,
     },
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
