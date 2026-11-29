@@ -14,5 +14,6 @@ description = "GitHub-native release tool"
 [dependencies]
 anyhow = "1.0.104"
 argh = "0.1.19"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 semver = "1.0.28"
 thiserror = "2.0.21"

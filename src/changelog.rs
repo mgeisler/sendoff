@@ -1,5 +1,8 @@
 //! Extraction and updates for Markdown changelog files.
 
+use std::ops::Range;
+
+use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use thiserror::Error;
 
 /// Error returned by changelog operations.
@@ -13,28 +16,54 @@ pub enum ChangelogError {
     VersionNotFound(String),
 }
 
-fn validate_heading_level(heading_level: &str) -> Result<usize, ChangelogError> {
-    let len = heading_level.len();
-    if (1..=6).contains(&len) && heading_level.bytes().all(|b| b == b'#') {
-        Ok(len)
-    } else {
-        Err(ChangelogError::InvalidHeadingLevel(String::from(
+struct Heading {
+    level: HeadingLevel,
+    title: String,
+    span: Range<usize>,
+}
+
+fn validate_heading_level(heading_level: &str) -> Result<HeadingLevel, ChangelogError> {
+    match heading_level {
+        "#" => Ok(HeadingLevel::H1),
+        "##" => Ok(HeadingLevel::H2),
+        "###" => Ok(HeadingLevel::H3),
+        "####" => Ok(HeadingLevel::H4),
+        "#####" => Ok(HeadingLevel::H5),
+        "######" => Ok(HeadingLevel::H6),
+        _ => Err(ChangelogError::InvalidHeadingLevel(String::from(
             heading_level,
-        )))
+        ))),
     }
 }
 
-/// Return the ATX heading depth (`1..=6`) and title text if `line` is a
-/// Markdown heading.
-fn parse_heading(line: &str) -> Option<(usize, &str)> {
-    let trimmed = line.trim_end();
-    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
+fn parse_headings(content: &str) -> Vec<Heading> {
+    let mut headings = Vec::new();
+    let mut current: Option<(HeadingLevel, Range<usize>, String)> = None;
+
+    for (event, range) in Parser::new(content).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                current = Some((level, range, String::new()));
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, _, title)) = &mut current {
+                    title.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((level, span, title)) = current.take() {
+                    headings.push(Heading {
+                        level,
+                        title: String::from(title.trim()),
+                        span,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
-    let rest = &trimmed[hashes..];
-    let title = rest.strip_prefix(' ')?;
-    Some((hashes, title.trim()))
+
+    headings
 }
 
 fn matches_version_title(title: &str, version: &str) -> bool {
@@ -59,6 +88,20 @@ fn is_unreleased_heading(title: &str) -> bool {
     title.eq_ignore_ascii_case("Unreleased")
 }
 
+fn find_section_end(
+    headings: &[Heading],
+    start_idx: usize,
+    target_level: HeadingLevel,
+    content_len: usize,
+) -> usize {
+    for heading in &headings[start_idx + 1..] {
+        if heading.level <= target_level {
+            return heading.span.start;
+        }
+    }
+    content_len
+}
+
 /// Extract the body of `<heading_level> Version <version>` from
 /// `content`.
 ///
@@ -69,26 +112,18 @@ pub fn extract(
     version: &str,
     heading_level: &str,
 ) -> Result<String, ChangelogError> {
-    let target_depth = validate_heading_level(heading_level)?;
-    let lines: Vec<&str> = content.lines().collect();
+    let target_level = validate_heading_level(heading_level)?;
+    let headings = parse_headings(content);
 
-    let start_idx = lines
-        .iter()
-        .position(|line| {
-            parse_heading(line).is_some_and(|(d, title)| {
-                d == target_depth && matches_version_title(title, version)
-            })
-        })
-        .ok_or_else(|| ChangelogError::VersionNotFound(String::from(version)))?;
+    for (idx, heading) in headings.iter().enumerate() {
+        if heading.level == target_level && matches_version_title(&heading.title, version) {
+            let body_start = heading.span.end;
+            let body_end = find_section_end(&headings, idx, target_level, content.len());
+            return Ok(String::from(content[body_start..body_end].trim()));
+        }
+    }
 
-    let body_start = start_idx + 1;
-    let body_end = lines[body_start..]
-        .iter()
-        .position(|line| parse_heading(line).is_some_and(|(d, _)| d <= target_depth))
-        .map_or(lines.len(), |rel| body_start + rel);
-
-    let section = lines[body_start..body_end].join("\n");
-    Ok(String::from(section.trim()))
+    Err(ChangelogError::VersionNotFound(String::from(version)))
 }
 
 fn format_section(heading_level: &str, version: &str, date: Option<&str>, body: &str) -> String {
@@ -119,62 +154,52 @@ pub fn update(
     body: &str,
     heading_level: &str,
 ) -> Result<String, ChangelogError> {
-    let target_depth = validate_heading_level(heading_level)?;
+    let target_level = validate_heading_level(heading_level)?;
     let section = format_section(heading_level, version, date, body);
-    let lines: Vec<&str> = content.lines().collect();
+    let headings = parse_headings(content);
 
-    let replace_idx = lines
-        .iter()
-        .position(|line| {
-            parse_heading(line).is_some_and(|(d, title)| {
-                d == target_depth && matches_version_title(title, version)
-            })
-        })
-        .or_else(|| {
-            lines.iter().position(|line| {
-                parse_heading(line)
-                    .is_some_and(|(d, title)| d == target_depth && is_unreleased_heading(title))
-            })
-        });
-
-    if let Some(start_idx) = replace_idx {
-        let end_idx = lines[start_idx + 1..]
-            .iter()
-            .position(|line| parse_heading(line).is_some_and(|(d, _)| d <= target_depth))
-            .map_or(lines.len(), |rel| start_idx + 1 + rel);
-        return Ok(reassemble(&lines[..start_idx], &section, &lines[end_idx..]));
+    for (idx, heading) in headings.iter().enumerate() {
+        if heading.level == target_level && matches_version_title(&heading.title, version) {
+            let end = find_section_end(&headings, idx, target_level, content.len());
+            return Ok(reassemble(
+                &content[..heading.span.start],
+                &section,
+                &content[end..],
+            ));
+        }
     }
 
-    if let Some(first_version_idx) = lines.iter().position(|line| {
-        parse_heading(line).is_some_and(|(d, title)| d == target_depth && is_version_heading(title))
-    }) {
-        return Ok(reassemble(
-            &lines[..first_version_idx],
-            &section,
-            &lines[first_version_idx..],
-        ));
+    for (idx, heading) in headings.iter().enumerate() {
+        if heading.level == target_level && is_unreleased_heading(&heading.title) {
+            let end = find_section_end(&headings, idx, target_level, content.len());
+            return Ok(reassemble(
+                &content[..heading.span.start],
+                &section,
+                &content[end..],
+            ));
+        }
     }
 
-    if let Some(changelog_idx) = lines.iter().position(|line| {
-        parse_heading(line)
-            .is_some_and(|(d, title)| d < target_depth && title.eq_ignore_ascii_case("Changelog"))
-    }) {
-        let insert_idx = changelog_idx + 1;
-        return Ok(reassemble(
-            &lines[..insert_idx],
-            &section,
-            &lines[insert_idx..],
-        ));
+    for heading in &headings {
+        if heading.level == target_level && is_version_heading(&heading.title) {
+            let pos = heading.span.start;
+            return Ok(reassemble(&content[..pos], &section, &content[pos..]));
+        }
     }
 
-    Ok(reassemble(&lines, &section, &[]))
+    for heading in &headings {
+        if heading.level < target_level && heading.title.eq_ignore_ascii_case("Changelog") {
+            let pos = heading.span.end;
+            return Ok(reassemble(&content[..pos], &section, &content[pos..]));
+        }
+    }
+
+    Ok(reassemble(content, &section, ""))
 }
 
-fn reassemble(before: &[&str], section: &str, after: &[&str]) -> String {
-    let before_text = before.join("\n");
-    let before_trimmed = before_text.trim_end();
-    let after_text = after.join("\n");
-    let after_trimmed = after_text.trim_start_matches('\n');
+fn reassemble(before: &str, section: &str, after: &str) -> String {
+    let before_trimmed = before.trim_end();
+    let after_trimmed = after.trim_start_matches(['\r', '\n']);
 
     let mut out = String::new();
     if !before_trimmed.is_empty() {
@@ -220,6 +245,38 @@ Nested heading stays inside 0.2.0.
             Ok(String::from(
                 "- Second feature.\n\n### Details\n\nNested heading stays inside 0.2.0."
             ))
+        );
+    }
+
+    #[test]
+    fn extract_ignores_headings_inside_code_blocks() {
+        let input = "\
+# Changelog
+
+## Version 0.2.0 (2026-11-22)
+
+Example snippet:
+
+```markdown
+## Version 0.1.0 (2026-10-01)
+# shell comment
+```
+
+Trailing note.
+
+## Version 0.1.0 (2026-10-01)
+
+- Real 0.1.0 release.
+";
+        assert_eq!(
+            extract(input, "0.2.0", "##"),
+            Ok(String::from(
+                "Example snippet:\n\n```markdown\n## Version 0.1.0 (2026-10-01)\n# shell comment\n```\n\nTrailing note."
+            ))
+        );
+        assert_eq!(
+            extract(input, "0.1.0", "##"),
+            Ok(String::from("- Real 0.1.0 release."))
         );
     }
 
