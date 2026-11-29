@@ -1,5 +1,9 @@
 # Sendoff
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mgeisler/sendoff/main/assets/sendoff.jpg" alt="Three people waving goodbye from a pier to a departing ocean liner">
+</p>
+
 A GitHub-native release tool, Rust-first.
 
 > **Note**: `0.0.1` is an early bootstrap release under active development. The

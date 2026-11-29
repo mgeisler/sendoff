@@ -10,6 +10,7 @@ readme = "README.md"
 repository = "https://github.com/mgeisler/sendoff"
 rust-version = "1.85"
 description = "GitHub-native release tool"
+exclude = ["assets/"]
 
 [dependencies]
 anyhow = "1.0.104"
