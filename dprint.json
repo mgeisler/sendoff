@@ -4,7 +4,8 @@
   },
   "exec": {
     "commands": [{
-      "command": "rustfmt --edition 2024",
+      "setupCommand": "rustup toolchain install nightly-2026-11-29 --profile minimal --component rustfmt --no-self-update",
+      "command": "rustfmt +nightly-2026-11-29 --edition 2024",
       "exts": ["rs"]
     }]
   },
