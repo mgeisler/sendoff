@@ -1,7 +1,10 @@
 //! Rust and Cargo project discovery and release operations.
 
 pub mod manifest;
+pub mod publish;
 pub mod readme;
+pub mod registry;
+pub mod semver_checks;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
@@ -58,6 +61,15 @@ pub enum RustError {
         /// Underlying manifest error.
         #[source]
         source: manifest::ManifestError,
+    },
+    /// Querying the package registry failed.
+    #[error("registry request to {url} failed: {source}")]
+    Registry {
+        /// Request URL.
+        url: String,
+        /// Underlying registry error.
+        #[source]
+        source: registry::RegistryError,
     },
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
