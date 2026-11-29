@@ -1,5 +1,8 @@
 //! Rust and Cargo project discovery and release operations.
 
+pub mod manifest;
+pub mod readme;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 
@@ -47,12 +50,21 @@ pub enum RustError {
     /// Explicitly requested `--package` was not found in workspace.
     #[error("package {0:?} not found in Cargo workspace")]
     PackageNotFound(String),
+    /// Parsing or updating `Cargo.toml` failed.
+    #[error("failed to update {}: {source}", .path.display())]
+    Manifest {
+        /// Path to the manifest file.
+        path: PathBuf,
+        /// Underlying manifest error.
+        #[source]
+        source: crate::rust::manifest::ManifestError,
+    },
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
 
-fn command_failed(command: &'static str, output: &Output) -> RustError {
+pub(crate) fn command_failed(command: &'static str, output: &Output) -> RustError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = if stderr.trim().is_empty() {
@@ -148,6 +160,40 @@ impl RustProject {
     /// Return the discovered crate metadata.
     pub fn package(&self) -> &PackageInfo {
         &self.package
+    }
+
+    /// Update `Cargo.toml`, optionally refresh a tracked `Cargo.lock`,
+    /// and optionally update `README.md` version snippets.
+    ///
+    /// Returns the paths modified on disk relative to `repo_root`.
+    pub fn bump_version(
+        &self,
+        new_version: &Version,
+        lockfile_tracked: bool,
+        update_readme_flag: bool,
+    ) -> Result<Vec<PathBuf>, RustError> {
+        let mut modified = Vec::new();
+
+        crate::rust::manifest::update_cargo_toml(&self.package.manifest_path, new_version)?;
+        let rel = self
+            .package
+            .manifest_path
+            .strip_prefix(&self.repo_root)
+            .unwrap_or(&self.package.manifest_path)
+            .to_path_buf();
+        modified.push(rel);
+
+        if crate::rust::manifest::refresh_cargo_lock(&self.repo_root, lockfile_tracked)? {
+            modified.push(PathBuf::from("Cargo.lock"));
+        }
+
+        if update_readme_flag
+            && crate::rust::readme::update_readme(&self.repo_root, &self.package.name, new_version)?
+        {
+            modified.push(PathBuf::from("README.md"));
+        }
+
+        Ok(modified)
     }
 }
 
