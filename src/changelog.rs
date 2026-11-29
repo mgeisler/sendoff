@@ -5,6 +5,86 @@ use std::ops::Range;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use thiserror::Error;
 
+/// Pull request entry rendered into a draft changelog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestEntry {
+    /// Pull request number.
+    pub number: u64,
+    /// Web URL of the pull request.
+    pub url: String,
+    /// Pull request title.
+    pub title: String,
+}
+
+/// Format a single pull request as a Markdown bullet wrapped at
+/// 80 columns.
+///
+/// # Examples
+///
+/// ```
+/// use sendoff::changelog::{PullRequestEntry, format_pr_entry};
+///
+/// let pr = PullRequestEntry {
+///     number: 42,
+///     url: String::from("https://github.com/mgeisler/sendoff/pull/42"),
+///     title: String::from("Add version targeting and tag templates"),
+/// };
+/// assert_eq!(
+///     format_pr_entry(&pr),
+///     concat!(
+///         "- [#42](https://github.com/mgeisler/sendoff/pull/42): Add version targeting and\n",
+///         "  tag templates",
+///     ),
+/// );
+/// ```
+pub fn format_pr_entry(pr: &PullRequestEntry) -> String {
+    // Use `AsciiSpace` and `NoHyphenation` so long Markdown links are
+    // never split at `/` (UAX #14) or `-` across lines.
+    let options = textwrap::Options::new(80)
+        .initial_indent("- ")
+        .subsequent_indent("  ")
+        .word_separator(textwrap::WordSeparator::AsciiSpace)
+        .word_splitter(textwrap::WordSplitter::NoHyphenation)
+        .break_words(false);
+    let line = format!("[#{}]({}): {}", pr.number, pr.url, pr.title.trim());
+    textwrap::fill(&line, options)
+}
+
+/// Format a list of pull requests into a draft changelog section body.
+///
+/// # Examples
+///
+/// ```
+/// use sendoff::changelog::{PullRequestEntry, format_draft_body};
+///
+/// let prs = [
+///     PullRequestEntry {
+///         number: 1,
+///         url: String::from("https://github.com/org/repo/pull/1"),
+///         title: String::from("First"),
+///     },
+///     PullRequestEntry {
+///         number: 2,
+///         url: String::from("https://github.com/org/repo/pull/2"),
+///         title: String::from("Second"),
+///     },
+/// ];
+/// assert_eq!(
+///     format_draft_body(&prs),
+///     concat!(
+///         "- [#1](https://github.com/org/repo/pull/1): First\n",
+///         "- [#2](https://github.com/org/repo/pull/2): Second",
+///     ),
+/// );
+/// ```
+pub fn format_draft_body(prs: &[PullRequestEntry]) -> String {
+    let mut entries = Vec::with_capacity(prs.len());
+    for pr in prs {
+        entries.push(format_pr_entry(pr));
+    }
+    entries.join("\n")
+}
+
 /// Error returned by changelog operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ChangelogError {
@@ -195,6 +275,90 @@ pub fn update(
     }
 
     Ok(reassemble(content, &section, ""))
+}
+
+fn ends_with_bullet_list(section_body: &str) -> bool {
+    let mut last_end = None;
+    for event in Parser::new(section_body) {
+        if let Event::End(tag_end) = event {
+            last_end = Some(tag_end);
+        }
+    }
+    matches!(last_end, Some(TagEnd::List(false)))
+}
+
+/// Append `entry` to an existing `<heading_level> Version <version>`
+/// section without modifying curated prose above it.
+///
+/// # Examples
+///
+/// ```
+/// use sendoff::changelog::append_to_version;
+///
+/// let doc = concat!(
+///     "# Changelog\n\n",
+///     "## Version 0.2.0 (2026-11-22)\n\n",
+///     "- Initial feature\n",
+/// );
+/// let updated = append_to_version(doc, "0.2.0", "- Stabilization fix", "##")?;
+/// assert_eq!(
+///     updated,
+///     concat!(
+///         "# Changelog\n\n",
+///         "## Version 0.2.0 (2026-11-22)\n\n",
+///         "- Initial feature\n",
+///         "- Stabilization fix\n",
+///     ),
+/// );
+/// # Ok::<(), sendoff::changelog::ChangelogError>(())
+/// ```
+pub fn append_to_version(
+    content: &str,
+    version: &str,
+    entry: &str,
+    heading_level: &str,
+) -> Result<String, ChangelogError> {
+    let target_level = validate_heading_level(heading_level)?;
+    let headings = parse_headings(content);
+
+    for (idx, heading) in headings.iter().enumerate() {
+        if heading.level != target_level || !matches_version_title(&heading.title, version) {
+            continue;
+        }
+
+        let section_end = find_section_end(&headings, idx, target_level, content.len());
+        let heading_line = content[heading.span.clone()].trim_end();
+        let existing_body = content[heading.span.end..section_end].trim();
+        let entry_trimmed = entry.trim();
+
+        let mut section = String::from(heading_line);
+        section.push('\n');
+        if !existing_body.is_empty() {
+            section.push('\n');
+            section.push_str(existing_body);
+            if !entry_trimmed.is_empty() {
+                if ends_with_bullet_list(existing_body) {
+                    section.push('\n');
+                } else {
+                    section.push_str("\n\n");
+                }
+                section.push_str(entry_trimmed);
+            }
+            section.push('\n');
+        } else if !entry_trimmed.is_empty() {
+            section.push('\n');
+            section.push_str(entry_trimmed);
+            section.push('\n');
+        }
+
+        return Ok(reassemble(
+            &content[..heading.span.start],
+            &section,
+            &content[section_end..],
+        ));
+    }
+
+    Err(ChangelogError::VersionNotFound(String::from(version)))
 }
 
 fn reassemble(before: &str, section: &str, after: &str) -> String {
@@ -400,6 +564,188 @@ Some intro.
 MIT
 "
             ))
+        );
+    }
+
+    #[test]
+    fn format_pr_entry_wraps_at_80_columns_without_breaking_urls() {
+        let short = PullRequestEntry {
+            number: 42,
+            url: String::from("https://github.com/mgeisler/sendoff/pull/42"),
+            title: String::from("Add version targeting"),
+        };
+        assert_eq!(
+            format_pr_entry(&short),
+            "- [#42](https://github.com/mgeisler/sendoff/pull/42): Add version targeting",
+        );
+
+        let long = PullRequestEntry {
+            number: 123,
+            url: String::from("https://github.com/mgeisler/sendoff/pull/123"),
+            title: String::from(
+                "Implement comprehensive fail-closed publish guards and recovery checks",
+            ),
+        };
+        assert_eq!(
+            format_pr_entry(&long),
+            concat!(
+                "- [#123](https://github.com/mgeisler/sendoff/pull/123): Implement comprehensive\n",
+                "  fail-closed publish guards and recovery checks",
+            ),
+        );
+
+        let long_url = PullRequestEntry {
+            number: 999,
+            url: String::from(
+                "https://github.com/organization-with-a-very-long-name/repository-with-a-very-long-name/pull/999",
+            ),
+            title: String::from("Fix bug"),
+        };
+        assert_eq!(
+            format_pr_entry(&long_url),
+            concat!(
+                "- [#999](https://github.com/organization-with-a-very-long-name/repository-with-a-very-long-name/pull/999):\n",
+                "  Fix bug",
+            ),
+        );
+    }
+
+    #[test]
+    fn format_draft_body_joins_entries() {
+        let prs = [
+            PullRequestEntry {
+                number: 1,
+                url: String::from("https://github.com/org/repo/pull/1"),
+                title: String::from("First"),
+            },
+            PullRequestEntry {
+                number: 2,
+                url: String::from("https://github.com/org/repo/pull/2"),
+                title: String::from("Second"),
+            },
+        ];
+        assert_eq!(
+            format_draft_body(&prs),
+            concat!(
+                "- [#1](https://github.com/org/repo/pull/1): First\n",
+                "- [#2](https://github.com/org/repo/pull/2): Second",
+            ),
+        );
+    }
+
+    #[test]
+    fn append_to_version_handles_bullets_prose_and_empty_sections() {
+        let bullet_doc = "\
+# Changelog
+
+## Version 0.2.0 (2026-11-22)
+
+Curated summary paragraph.
+
+- [#1](https://github.com/org/repo/pull/1): Initial feature
+
+## Version 0.1.0 (2026-10-01)
+
+- Initial release.
+";
+        assert_eq!(
+            append_to_version(
+                bullet_doc,
+                "0.2.0",
+                "- [#2](https://github.com/org/repo/pull/2): Stabilization fix",
+                "##",
+            ),
+            Ok(String::from(
+                "\
+# Changelog
+
+## Version 0.2.0 (2026-11-22)
+
+Curated summary paragraph.
+
+- [#1](https://github.com/org/repo/pull/1): Initial feature
+- [#2](https://github.com/org/repo/pull/2): Stabilization fix
+
+## Version 0.1.0 (2026-10-01)
+
+- Initial release.
+"
+            ))
+        );
+
+        let prose_doc = "\
+# My Crate
+
+## Changelog
+
+### Version 0.2.0 (2026-11-22)
+
+Curated release summary without bullets.
+
+### Version 0.1.0 (2026-10-01)
+
+- Initial release.
+";
+        assert_eq!(
+            append_to_version(
+                prose_doc,
+                "0.2.0",
+                "- [#3](https://github.com/org/repo/pull/3): Follow-up",
+                "###",
+            ),
+            Ok(String::from(
+                "\
+# My Crate
+
+## Changelog
+
+### Version 0.2.0 (2026-11-22)
+
+Curated release summary without bullets.
+
+- [#3](https://github.com/org/repo/pull/3): Follow-up
+
+### Version 0.1.0 (2026-10-01)
+
+- Initial release.
+"
+            ))
+        );
+
+        let empty_doc = "\
+# Changelog
+
+## Version 0.2.0 (2026-11-22)
+
+## Version 0.1.0 (2026-10-01)
+
+- Initial release.
+";
+        assert_eq!(
+            append_to_version(
+                empty_doc,
+                "0.2.0",
+                "- [#4](https://github.com/org/repo/pull/4): Added note",
+                "##",
+            ),
+            Ok(String::from(
+                "\
+# Changelog
+
+## Version 0.2.0 (2026-11-22)
+
+- [#4](https://github.com/org/repo/pull/4): Added note
+
+## Version 0.1.0 (2026-10-01)
+
+- Initial release.
+"
+            ))
+        );
+
+        assert_eq!(
+            append_to_version(empty_doc, "9.9.9", "- Note", "##"),
+            Err(ChangelogError::VersionNotFound(String::from("9.9.9")))
         );
     }
 }
