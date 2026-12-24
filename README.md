@@ -39,6 +39,17 @@ will invoke Sendoff as a single step:
 - uses: mgeisler/sendoff@v1
 ```
 
+## Testing
+
+CLI integration tests live in `tests/cli/` and use
+[Scrut](https://facebookincubator.github.io/scrut/) Markdown format. New CLI
+commands, flags, and error paths should be covered by tests in `tests/cli/`:
+
+```sh
+cargo build
+scrut test tests/cli
+```
+
 ## License
 
 Licensed under either of
