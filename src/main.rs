@@ -7,6 +7,7 @@ use semver::Version;
 use sendoff::changelog;
 use sendoff::github::{GitHubClient, RepoId};
 use sendoff::prepare::{self, PrepareOptions};
+use sendoff::propose::{self, ProposeOptions};
 use sendoff::rust::registry;
 use sendoff::version::{TagTemplate, VersionTarget};
 
@@ -26,6 +27,7 @@ struct Args {
 enum Command {
     Changelog(ChangelogCommand),
     Prepare(Box<PrepareCommand>),
+    Propose(Box<ProposeCommand>),
 }
 
 /// Prepare a release branch, draft changelog, and version bump.
@@ -87,6 +89,51 @@ struct PrepareCommand {
     /// author email override for Git commits
     #[argh(option)]
     git_email: Option<String>,
+
+    /// token passed to gh api
+    #[argh(option)]
+    github_token: Option<String>,
+}
+
+/// Push the release branch and open or update a release pull request.
+#[derive(FromArgs, Debug, PartialEq)]
+#[argh(subcommand, name = "propose")]
+struct ProposeCommand {
+    /// package name in multi-crate workspaces or tag-only mode
+    #[argh(option)]
+    package: Option<String>,
+
+    /// repository in owner/name format on GitHub
+    #[argh(option)]
+    repo: Option<RepoId>,
+
+    /// target base branch override
+    #[argh(option)]
+    base: Option<String>,
+
+    /// branch on which workflow_dispatch was triggered
+    #[argh(option)]
+    dispatch_branch: Option<String>,
+
+    /// release tag template (default: {version})
+    #[argh(option, default = "String::from(\"{version}\")")]
+    tag_template: String,
+
+    /// path to the changelog file (default: CHANGELOG.md)
+    #[argh(option, default = "PathBuf::from(\"CHANGELOG.md\")")]
+    changelog_file: PathBuf,
+
+    /// heading prefix for version entries (default: ##)
+    #[argh(option, default = "String::from(\"##\")")]
+    changelog_heading_level: String,
+
+    /// prior version from prepare used as semver-checks baseline
+    #[argh(option)]
+    old_version: Option<Version>,
+
+    /// skip running cargo semver-checks
+    #[argh(switch)]
+    no_semver_checks: bool,
 
     /// token passed to gh api
     #[argh(option)]
@@ -224,6 +271,33 @@ fn run(args: Args) -> Result<String> {
                 github_output,
             };
             let outcome = prepare::run(&options, &github)?;
+            Ok(outcome.to_string())
+        }
+        Command::Propose(cmd) => {
+            let repo_root =
+                env::current_dir().context("failed to determine current working directory")?;
+            let tag_template = TagTemplate::new(cmd.tag_template)?;
+            let github_output = env::var_os("GITHUB_OUTPUT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let token = cmd
+                .github_token
+                .or_else(|| env::var("GITHUB_TOKEN").ok().filter(|v| !v.is_empty()));
+            let github = GitHubClient::new(token);
+            let options = ProposeOptions {
+                repo_root,
+                package: cmd.package,
+                repo: cmd.repo,
+                base: cmd.base,
+                dispatch_branch: cmd.dispatch_branch,
+                tag_template,
+                changelog_file: cmd.changelog_file,
+                changelog_heading_level: cmd.changelog_heading_level,
+                old_version: cmd.old_version,
+                semver_checks: !cmd.no_semver_checks,
+                github_output,
+            };
+            let outcome = propose::run(&options, &github)?;
             Ok(outcome.to_string())
         }
     }
@@ -365,6 +439,62 @@ mod tests {
                     actor: None,
                     git_name: None,
                     git_email: None,
+                    github_token: None,
+                }))),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_propose_defaults_and_options() {
+        let defaults = Args::from_args(&["sendoff"], &["propose"]);
+        assert_eq!(
+            defaults,
+            Ok(Args {
+                version: false,
+                command: Some(Command::Propose(Box::new(ProposeCommand {
+                    package: None,
+                    repo: None,
+                    base: None,
+                    dispatch_branch: None,
+                    tag_template: String::from("{version}"),
+                    changelog_file: PathBuf::from("CHANGELOG.md"),
+                    changelog_heading_level: String::from("##"),
+                    old_version: None,
+                    no_semver_checks: false,
+                    github_token: None,
+                }))),
+            })
+        );
+
+        let custom = Args::from_args(
+            &["sendoff"],
+            &[
+                "propose",
+                "--repo",
+                "mgeisler/sendoff",
+                "--old-version",
+                "0.1.0",
+                "--no-semver-checks",
+            ],
+        );
+        assert_eq!(
+            custom,
+            Ok(Args {
+                version: false,
+                command: Some(Command::Propose(Box::new(ProposeCommand {
+                    package: None,
+                    repo: Some(RepoId {
+                        owner: String::from("mgeisler"),
+                        name: String::from("sendoff"),
+                    }),
+                    base: None,
+                    dispatch_branch: None,
+                    tag_template: String::from("{version}"),
+                    changelog_file: PathBuf::from("CHANGELOG.md"),
+                    changelog_heading_level: String::from("##"),
+                    old_version: Some(Version::new(0, 1, 0)),
+                    no_semver_checks: true,
                     github_token: None,
                 }))),
             })
