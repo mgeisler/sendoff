@@ -1,10 +1,14 @@
-use std::fs;
 use std::path::PathBuf;
+use std::{env, fs};
 
 use anyhow::{Context, Result, bail};
 use argh::FromArgs;
 use semver::Version;
 use sendoff::changelog;
+use sendoff::github::{GitHubClient, RepoId};
+use sendoff::prepare::{self, PrepareOptions};
+use sendoff::rust::registry;
+use sendoff::version::{TagTemplate, VersionTarget};
 
 /// GitHub-native release tool.
 #[derive(FromArgs, Debug, PartialEq)]
@@ -21,6 +25,72 @@ struct Args {
 #[argh(subcommand)]
 enum Command {
     Changelog(ChangelogCommand),
+    Prepare(Box<PrepareCommand>),
+}
+
+/// Prepare a release branch, draft changelog, and version bump.
+#[derive(FromArgs, Debug, PartialEq)]
+#[argh(subcommand, name = "prepare")]
+struct PrepareCommand {
+    /// target version or bump level (patch, minor, major, next)
+    #[argh(positional)]
+    target: Option<VersionTarget>,
+
+    /// package name in multi-crate workspaces or tag-only mode
+    #[argh(option)]
+    package: Option<String>,
+
+    /// repository in owner/name format on GitHub
+    #[argh(option)]
+    repo: Option<RepoId>,
+
+    /// target base branch override
+    #[argh(option)]
+    base: Option<String>,
+
+    /// branch on which workflow_dispatch was triggered
+    #[argh(option)]
+    dispatch_branch: Option<String>,
+
+    /// release tag template (default: {version})
+    #[argh(option, default = "String::from(\"{version}\")")]
+    tag_template: String,
+
+    /// path to the changelog file (default: CHANGELOG.md)
+    #[argh(option, default = "PathBuf::from(\"CHANGELOG.md\")")]
+    changelog_file: PathBuf,
+
+    /// heading prefix for version entries (default: ##)
+    #[argh(option, default = "String::from(\"##\")")]
+    changelog_heading_level: String,
+
+    /// release date override (YYYY-MM-DD)
+    #[argh(option)]
+    date: Option<String>,
+
+    /// crate registry base URL (default: https://crates.io)
+    #[argh(option, default = "String::from(registry::DEFAULT_URL)")]
+    registry_url: String,
+
+    /// skip updating README.md dependency snippets and docs.rs URLs
+    #[argh(switch)]
+    no_readme: bool,
+
+    /// actor login on GitHub used for commit authorship
+    #[argh(option)]
+    actor: Option<String>,
+
+    /// author name override for Git commits
+    #[argh(option)]
+    git_name: Option<String>,
+
+    /// author email override for Git commits
+    #[argh(option)]
+    git_email: Option<String>,
+
+    /// token passed to gh api
+    #[argh(option)]
+    github_token: Option<String>,
 }
 
 /// Extract or update changelog entries.
@@ -124,6 +194,38 @@ fn run(args: Args) -> Result<String> {
                 Ok(String::new())
             }
         },
+        Command::Prepare(cmd) => {
+            let repo_root =
+                env::current_dir().context("failed to determine current working directory")?;
+            let tag_template = TagTemplate::new(cmd.tag_template)?;
+            let github_output = env::var_os("GITHUB_OUTPUT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let token = cmd
+                .github_token
+                .or_else(|| env::var("GITHUB_TOKEN").ok().filter(|v| !v.is_empty()));
+            let github = GitHubClient::new(token);
+            let options = PrepareOptions {
+                repo_root,
+                target: cmd.target,
+                package: cmd.package,
+                repo: cmd.repo,
+                base: cmd.base,
+                dispatch_branch: cmd.dispatch_branch,
+                tag_template,
+                changelog_file: cmd.changelog_file,
+                changelog_heading_level: cmd.changelog_heading_level,
+                date: cmd.date,
+                registry_url: cmd.registry_url,
+                update_readme: !cmd.no_readme,
+                actor: cmd.actor,
+                git_name: cmd.git_name,
+                git_email: cmd.git_email,
+                github_output,
+            };
+            let outcome = prepare::run(&options, &github)?;
+            Ok(outcome.to_string())
+        }
     }
 }
 
@@ -198,6 +300,73 @@ mod tests {
                         heading_level: String::from("###"),
                     }),
                 })),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_prepare_defaults_and_options() {
+        let defaults = Args::from_args(&["sendoff"], &["prepare"]);
+        assert_eq!(
+            defaults,
+            Ok(Args {
+                version: false,
+                command: Some(Command::Prepare(Box::new(PrepareCommand {
+                    target: None,
+                    package: None,
+                    repo: None,
+                    base: None,
+                    dispatch_branch: None,
+                    tag_template: String::from("{version}"),
+                    changelog_file: PathBuf::from("CHANGELOG.md"),
+                    changelog_heading_level: String::from("##"),
+                    date: None,
+                    registry_url: String::from("https://crates.io"),
+                    no_readme: false,
+                    actor: None,
+                    git_name: None,
+                    git_email: None,
+                    github_token: None,
+                }))),
+            })
+        );
+
+        let custom = Args::from_args(
+            &["sendoff"],
+            &[
+                "prepare",
+                "minor",
+                "--repo",
+                "mgeisler/sendoff",
+                "--tag-template",
+                "v{version}",
+                "--no-readme",
+            ],
+        );
+        assert_eq!(
+            custom,
+            Ok(Args {
+                version: false,
+                command: Some(Command::Prepare(Box::new(PrepareCommand {
+                    target: Some(VersionTarget::Bump(sendoff::version::BumpLevel::Minor)),
+                    package: None,
+                    repo: Some(RepoId {
+                        owner: String::from("mgeisler"),
+                        name: String::from("sendoff"),
+                    }),
+                    base: None,
+                    dispatch_branch: None,
+                    tag_template: String::from("v{version}"),
+                    changelog_file: PathBuf::from("CHANGELOG.md"),
+                    changelog_heading_level: String::from("##"),
+                    date: None,
+                    registry_url: String::from("https://crates.io"),
+                    no_readme: true,
+                    actor: None,
+                    git_name: None,
+                    git_email: None,
+                    github_token: None,
+                }))),
             })
         );
     }

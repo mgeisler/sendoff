@@ -116,6 +116,48 @@ impl GitRepo {
         Ok(())
     }
 
+    /// Return `true` when both `user.name` and `user.email` are
+    /// configured for this repository.
+    pub fn has_identity(&self) -> Result<bool, GitError> {
+        for key in ["user.name", "user.email"] {
+            let args = ["config", "--get", key];
+            let output = self.run_raw(&args)?;
+            match output.status.code() {
+                Some(0) => {
+                    if String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+                        return Ok(false);
+                    }
+                }
+                Some(1) => return Ok(false),
+                _ => return Err(command_failed(&args, &output)),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Return the URL configured for `remote`, or `None` if no such
+    /// remote exists.
+    pub fn remote_url(&self, remote: &str) -> Result<Option<String>, GitError> {
+        let args = ["remote", "get-url", remote];
+        let output = self.run_raw(&args)?;
+        if output.status.success() {
+            let url = String::from_utf8_lossy(&output.stdout);
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(String::from(trimmed)))
+            }
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("No such remote") {
+                Ok(None)
+            } else {
+                Err(command_failed(&args, &output))
+            }
+        }
+    }
+
     /// Return the currently checked-out branch name, or `None` when
     /// `HEAD` is detached.
     pub fn current_branch(&self) -> Result<Option<String>, GitError> {
