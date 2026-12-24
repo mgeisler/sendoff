@@ -80,3 +80,23 @@ jobs:
         env:
           RUSTDOCFLAGS: --deny rustdoc::broken_intra_doc_links
         run: cargo doc --no-deps
+
+  cli-tests:
+    name: CLI Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Scrut
+        run: |
+          curl -LsSf https://github.com/facebookincubator/scrut/releases/download/v0.5.2/scrut-v0.5.2-linux-x86_64.tar.gz | tar -xz
+          echo "$PWD/scrut-linux-x86_64" >> "$GITHUB_PATH"
+
+      - name: Build binary
+        run: cargo build --locked
+
+      - name: Run Scrut CLI tests
+        run: scrut test tests/cli
