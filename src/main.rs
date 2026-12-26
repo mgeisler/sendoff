@@ -8,8 +8,9 @@ use sendoff::changelog;
 use sendoff::github::{GitHubClient, RepoId};
 use sendoff::prepare::{self, PrepareOptions};
 use sendoff::propose::{self, ProposeOptions};
+use sendoff::publish::{self, PublishOptions};
 use sendoff::rust::registry;
-use sendoff::version::{TagTemplate, VersionTarget};
+use sendoff::version::{ReleaseNameTemplate, TagTemplate, VersionTarget};
 
 /// GitHub-native release tool.
 #[derive(FromArgs, Debug, PartialEq)]
@@ -28,6 +29,7 @@ enum Command {
     Changelog(ChangelogCommand),
     Prepare(Box<PrepareCommand>),
     Propose(Box<ProposeCommand>),
+    Publish(Box<PublishCommand>),
 }
 
 /// Prepare a release branch, draft changelog, and version bump.
@@ -134,6 +136,63 @@ struct ProposeCommand {
     /// skip running cargo semver-checks
     #[argh(switch)]
     no_semver_checks: bool,
+
+    /// token passed to gh api
+    #[argh(option)]
+    github_token: Option<String>,
+}
+
+/// Publish a merged release to the registry, Git tags, and GitHub.
+#[derive(FromArgs, Debug, PartialEq)]
+#[argh(subcommand, name = "publish")]
+struct PublishCommand {
+    /// explicit version for tag-only repositories
+    #[argh(positional)]
+    version: Option<Version>,
+
+    /// package name in multi-crate workspaces or tag-only mode
+    #[argh(option)]
+    package: Option<String>,
+
+    /// repository in owner/name format on GitHub
+    #[argh(option)]
+    repo: Option<RepoId>,
+
+    /// base branch override for release PR verification
+    #[argh(option)]
+    base: Option<String>,
+
+    /// release tag template (default: {version})
+    #[argh(option, default = "String::from(\"{version}\")")]
+    tag_template: String,
+
+    /// release title template (default: {name} {version})
+    #[argh(option, default = "String::from(\"{name} {version}\")")]
+    release_name_template: String,
+
+    /// path to the changelog file (default: CHANGELOG.md)
+    #[argh(option, default = "PathBuf::from(\"CHANGELOG.md\")")]
+    changelog_file: PathBuf,
+
+    /// heading prefix for version entries (default: ##)
+    #[argh(option, default = "String::from(\"##\")")]
+    changelog_heading_level: String,
+
+    /// crate registry base URL (default: https://crates.io)
+    #[argh(option, default = "String::from(registry::DEFAULT_URL)")]
+    registry_url: String,
+
+    /// token passed to cargo publish via CARGO_REGISTRY_TOKEN
+    #[argh(option)]
+    cargo_token: Option<String>,
+
+    /// bypass the merged release PR safety guard
+    #[argh(switch)]
+    force: bool,
+
+    /// allow auto-publishing merged release PRs from forks
+    #[argh(switch)]
+    allow_fork_release_prs: bool,
 
     /// token passed to gh api
     #[argh(option)]
@@ -298,6 +357,42 @@ fn run(args: Args) -> Result<String> {
                 github_output,
             };
             let outcome = propose::run(&options, &github)?;
+            Ok(outcome.to_string())
+        }
+        Command::Publish(cmd) => {
+            let repo_root =
+                env::current_dir().context("failed to determine current working directory")?;
+            let tag_template = TagTemplate::new(cmd.tag_template)?;
+            let release_name_template = ReleaseNameTemplate::new(cmd.release_name_template)?;
+            let github_output = env::var_os("GITHUB_OUTPUT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let token = cmd
+                .github_token
+                .or_else(|| env::var("GITHUB_TOKEN").ok().filter(|v| !v.is_empty()));
+            let cargo_token = cmd.cargo_token.or_else(|| {
+                env::var("CARGO_REGISTRY_TOKEN")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+            });
+            let github = GitHubClient::new(token);
+            let options = PublishOptions {
+                repo_root,
+                version: cmd.version,
+                package: cmd.package,
+                repo: cmd.repo,
+                base: cmd.base,
+                tag_template,
+                release_name_template,
+                changelog_file: cmd.changelog_file,
+                changelog_heading_level: cmd.changelog_heading_level,
+                registry_url: cmd.registry_url,
+                cargo_token,
+                force: cmd.force,
+                allow_fork_release_prs: cmd.allow_fork_release_prs,
+                github_output,
+            };
+            let outcome = publish::run(&options, &github)?;
             Ok(outcome.to_string())
         }
     }
@@ -495,6 +590,74 @@ mod tests {
                     changelog_heading_level: String::from("##"),
                     old_version: Some(Version::new(0, 1, 0)),
                     no_semver_checks: true,
+                    github_token: None,
+                }))),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_publish_defaults_and_options() {
+        let defaults = Args::from_args(&["sendoff"], &["publish"]);
+        assert_eq!(
+            defaults,
+            Ok(Args {
+                version: false,
+                command: Some(Command::Publish(Box::new(PublishCommand {
+                    version: None,
+                    package: None,
+                    repo: None,
+                    base: None,
+                    tag_template: String::from("{version}"),
+                    release_name_template: String::from("{name} {version}"),
+                    changelog_file: PathBuf::from("CHANGELOG.md"),
+                    changelog_heading_level: String::from("##"),
+                    registry_url: String::from("https://crates.io"),
+                    cargo_token: None,
+                    force: false,
+                    allow_fork_release_prs: false,
+                    github_token: None,
+                }))),
+            })
+        );
+
+        let custom = Args::from_args(
+            &["sendoff"],
+            &[
+                "publish",
+                "0.2.0",
+                "--repo",
+                "mgeisler/sendoff",
+                "--tag-template",
+                "v{version}",
+                "--release-name-template",
+                "{name} ({tag})",
+                "--registry-url",
+                "https://staging.crates.io",
+                "--force",
+                "--allow-fork-release-prs",
+            ],
+        );
+        assert_eq!(
+            custom,
+            Ok(Args {
+                version: false,
+                command: Some(Command::Publish(Box::new(PublishCommand {
+                    version: Some(Version::new(0, 2, 0)),
+                    package: None,
+                    repo: Some(RepoId {
+                        owner: String::from("mgeisler"),
+                        name: String::from("sendoff"),
+                    }),
+                    base: None,
+                    tag_template: String::from("v{version}"),
+                    release_name_template: String::from("{name} ({tag})"),
+                    changelog_file: PathBuf::from("CHANGELOG.md"),
+                    changelog_heading_level: String::from("##"),
+                    registry_url: String::from("https://staging.crates.io"),
+                    cargo_token: None,
+                    force: true,
+                    allow_fork_release_prs: true,
                     github_token: None,
                 }))),
             })
