@@ -89,10 +89,6 @@ struct PrepareCommand {
     /// author email override for Git commits
     #[argh(option)]
     git_email: Option<String>,
-
-    /// token passed to gh api
-    #[argh(option)]
-    github_token: Option<String>,
 }
 
 /// Push the release branch and open or update a release pull request.
@@ -134,10 +130,6 @@ struct ProposeCommand {
     /// skip running cargo semver-checks
     #[argh(switch)]
     no_semver_checks: bool,
-
-    /// token passed to gh api
-    #[argh(option)]
-    github_token: Option<String>,
 }
 
 /// Extract or update changelog entries.
@@ -248,10 +240,7 @@ fn run(args: Args) -> Result<String> {
             let github_output = env::var_os("GITHUB_OUTPUT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from);
-            let token = cmd
-                .github_token
-                .or_else(|| env::var("GITHUB_TOKEN").ok().filter(|v| !v.is_empty()));
-            let github = GitHubClient::new(token);
+            let github = GitHubClient::new(None);
             let options = PrepareOptions {
                 repo_root,
                 target: cmd.target,
@@ -280,10 +269,7 @@ fn run(args: Args) -> Result<String> {
             let github_output = env::var_os("GITHUB_OUTPUT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from);
-            let token = cmd
-                .github_token
-                .or_else(|| env::var("GITHUB_TOKEN").ok().filter(|v| !v.is_empty()));
-            let github = GitHubClient::new(token);
+            let github = GitHubClient::new(None);
             let options = ProposeOptions {
                 repo_root,
                 package: cmd.package,
@@ -400,7 +386,6 @@ mod tests {
                     actor: None,
                     git_name: None,
                     git_email: None,
-                    github_token: None,
                 }))),
             })
         );
@@ -439,7 +424,6 @@ mod tests {
                     actor: None,
                     git_name: None,
                     git_email: None,
-                    github_token: None,
                 }))),
             })
         );
@@ -462,7 +446,6 @@ mod tests {
                     changelog_heading_level: String::from("##"),
                     old_version: None,
                     no_semver_checks: false,
-                    github_token: None,
                 }))),
             })
         );
@@ -495,7 +478,6 @@ mod tests {
                     changelog_heading_level: String::from("##"),
                     old_version: Some(Version::new(0, 1, 0)),
                     no_semver_checks: true,
-                    github_token: None,
                 }))),
             })
         );
